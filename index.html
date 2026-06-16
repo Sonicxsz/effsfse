@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Водяная сфера — струя бьёт по стенке и стекает</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #05060a; }
+    canvas { display: block; }
+
+    #ui {
+      position: fixed; top: 14px; left: 14px; z-index: 10;
+      width: 230px; padding: 14px 16px;
+      font: 12px/1.5 system-ui, sans-serif; color: #cfd6e4;
+      background: rgba(14, 18, 30, .72);
+      border: 1px solid rgba(120, 150, 220, .25);
+      border-radius: 12px;
+      backdrop-filter: blur(8px);
+      user-select: none;
+    }
+    #ui h1 { margin: 0 0 10px; font-size: 13px; letter-spacing: .5px; color: #eaf0ff; }
+    #ui .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 7px 0; }
+    #ui label { flex: 1; opacity: .85; }
+    #ui input[type=range] { width: 96px; accent-color: #6aa0ff; }
+    #ui .val { width: 34px; text-align: right; font-variant-numeric: tabular-nums; opacity: .9; }
+    #ui button {
+      width: 100%; margin-top: 10px; padding: 8px;
+      font: inherit; color: #eaf0ff; cursor: pointer;
+      background: linear-gradient(180deg, #2a55c8, #1e3da0);
+      border: none; border-radius: 8px;
+    }
+    #ui button:hover { filter: brightness(1.12); }
+    #ui .toggle { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+    #stat { margin-top: 10px; opacity: .6; font-variant-numeric: tabular-nums; }
+    #hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+            font: 11px system-ui, sans-serif; color: #5b6478; z-index: 10; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <h1>● ВОДЯНАЯ СФЕРА</h1>
+    <div class="row"><label>Частиц</label><input id="count" type="range" min="50" max="2000" step="10" value="900"><span class="val" id="countV">900</span></div>
+    <div class="row"><label>Радиус</label><input id="radius" type="range" min="2" max="12" step="0.5" value="6"><span class="val" id="radiusV">6</span></div>
+    <div class="row"><label>Разлёт°</label><input id="cone" type="range" min="0" max="360" step="10" value="360"><span class="val" id="coneV">360</span></div>
+    <div class="row"><label>Скорость</label><input id="speed" type="range" min="2" max="20" step="0.5" value="11"><span class="val" id="speedV">11</span></div>
+    <div class="row"><label>Спуск</label><input id="gravity" type="range" min="0" max="30" step="1" value="14"><span class="val" id="gravityV">14</span></div>
+    <div class="row"><label>Размер</label><input id="size" type="range" min="0.2" max="4" step="0.1" value="1"><span class="val" id="sizeV">1</span></div>
+    <button id="replay">↻ Воспроизвести заново</button>
+    <label class="toggle"><input type="checkbox" id="autorotate" checked> авто-вращение</label>
+    <div id="stat">активно: 0</div>
+  </div>
+  <div id="hint">ЛКМ — вращать · колесо — зум · ПКМ — панорама</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+    // ─────────────────────────── параметры (привязаны к UI) ───────────────────────────
+    const P = {
+      count: 900,     // число частиц
+      radius: 6,      // радиус сферы
+      cone: 360,      // угол разлёта из центра (360 — во все стороны), градусы
+      speed: 11,      // скорость полёта к сфере
+      gravity: 14,    // сила спуска по поверхности к основанию
+      size: 1,        // размер точки (множитель масштаба)
+      autorotate: true,
+    };
+    const MAX = 2000;             // верхний предел числа частиц (под буферы)
+    const spawnPerSec = 500;      // темп «выстрела» новых частиц при стартовом наполнении
+
+    // ─────────────────────────── сцена / камера / рендер ───────────────────────────
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x05060a, 0.02);
+
+    const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 200);
+    camera.position.set(0, 4, 22);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.autoRotateSpeed = 0.8;
+
+    // лёгкое звёздное поле для глубины
+    {
+      const g = new THREE.BufferGeometry();
+      const n = 1500, pos = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const r = 60 + Math.random() * 60;
+        const t = Math.random() * Math.PI * 2, p = Math.acos(2 * Math.random() - 1);
+        pos[i*3]   = r * Math.sin(p) * Math.cos(t);
+        pos[i*3+1] = r * Math.sin(p) * Math.sin(t);
+        pos[i*3+2] = r * Math.cos(p);
+      }
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0x33405e, size: 0.25, sizeAttenuation: true })));
+    }
+
+    // светящееся ядро — «сопло шланга» в центре, из которого бьёт струя
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(0.35, 24, 24),
+      new THREE.MeshBasicMaterial({ color: 0xcfe8ff })
+    );
+    scene.add(core);
+
+    // еле заметная стенка-сфера — контейнер, по которому стекает вода (видим изнутри)
+    const wall = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 48, 32),
+      new THREE.MeshBasicMaterial({ color: 0x3a6ea8, transparent: true, opacity: 0.05, side: THREE.BackSide, depthWrite: false })
+    );
+    scene.add(wall);
+
+    // частицы: круглые светящиеся точки через InstancedMesh
+    const geo = new THREE.SphereGeometry(0.13, 12, 8);
+    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial(), MAX);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.count = 0;
+    scene.add(mesh);
+
+    // ─────────────────────────── постобработка (свечение) ───────────────────────────
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.85, 0.45, 0.0);
+    composer.addPass(bloom);
+    composer.addPass(new OutputPass());
+
+    // ─────────────────────────── данные частиц ───────────────────────────
+    const pos = [], vel = [], col = [];             // позиции, скорости, цвета
+    const scl = new Float32Array(MAX);              // текущий масштаб 0..1 (появление/угасание)
+    const spd = new Float32Array(MAX);              // индивидуальный множитель скорости (десинхронизация)
+    const onWall = new Uint8Array(MAX);             // фаза: 0 — полёт, 1 — стекание по стенке
+    const life = new Float32Array(MAX);             // время на стенке
+    const ttl  = new Float32Array(MAX);             // через сколько частица «иссякнет» (рандом на запуск)
+    for (let i = 0; i < MAX; i++) {
+      pos.push(new THREE.Vector3());
+      vel.push(new THREE.Vector3());
+      col.push(new THREE.Color());
+    }
+
+    // базовые цвета клубов — приглушённый бело-голубой дым с разбросом яркости
+    function buildColors(n) {
+      for (let i = 0; i < n; i++) {
+        col[i].setHSL(0.58, 0.3, 0.85 + Math.random() * 0.15);
+        mesh.setColorAt(i, col[i]);
+      }
+      mesh.instanceColor.needsUpdate = true;
+    }
+
+    let active = 0, spawnAcc = 0;
+    function reset() {
+      active = 0; spawnAcc = 0; mesh.count = 0;
+      buildColors(P.count);
+      wall.scale.setScalar(P.radius);
+    }
+
+    // ось общего «выстрела» из центра + temp'ы для выборки направления в конусе
+    const emitAxis = new THREE.Vector3(0, 1, 0);    // куда смотрит струя (вверх)
+    const _zAxis = new THREE.Vector3(0, 0, 1);
+    const _q2 = new THREE.Quaternion(), _coneDir = new THREE.Vector3();
+
+    // случайное направление, равномерное по телесному углу внутри конуса (half — половина угла) вокруг axis
+    function randomCone(axis, half, out) {
+      const cosA = Math.cos(half);
+      const z = cosA + (1 - cosA) * Math.random();   // cosθ ∈ [cos(half), 1]
+      const r = Math.sqrt(Math.max(0, 1 - z * z));
+      const phi = Math.random() * Math.PI * 2;
+      out.set(r * Math.cos(phi), r * Math.sin(phi), z); // вокруг локальной оси +Z
+      _q2.setFromUnitVectors(_zAxis, axis);             // поворачиваем к нужной оси
+      return out.applyQuaternion(_q2);
+    }
+
+    // запуск частицы из центра в направлении внутри конуса P.cone вокруг emitAxis (360° — во все стороны).
+    // используется при стартовом наполнении и при перерождении после спуска к основанию.
+    function launch(i) {
+      pos[i].set((Math.random()-.5)*.2, (Math.random()-.5)*.2, (Math.random()-.5)*.2);
+      spd[i] = 0.8 + Math.random() * 0.5;      // разброс скоростей → частицы не синхронны
+      const half = THREE.MathUtils.degToRad(P.cone) * 0.5;
+      randomCone(emitAxis, half, _coneDir);
+      vel[i].copy(_coneDir).multiplyScalar(P.speed * spd[i]);
+      onWall[i] = 0; life[i] = 0;
+      ttl[i] = 6 + Math.random() * 4;          // запас по времени (если застрянет на склоне)
+      scl[i] = 0;                              // рождается невидимой и «вырастает»
+    }
+
+    function spawn() { const i = active++; launch(i); mesh.count = active; }
+
+    // ─────────────────────────── шаг симуляции ───────────────────────────
+    const _n = new THREE.Vector3(), _g = new THREE.Vector3();
+    const _q = new THREE.Quaternion();             // точкам ориентация не нужна — единичный кватернион
+    const _m = new THREE.Matrix4(), _scl = new THREE.Vector3(1,1,1);
+    const DOWN = new THREE.Vector3(0,-1,0);        // куда сползают частицы по поверхности
+
+    function update(dt) {
+      // стартовое наполнение; дальше слот сам перезапускается, дойдя до основания
+      spawnAcc += spawnPerSec * dt;
+      while (spawnAcc >= 1 && active < P.count) { spawn(); spawnAcc -= 1; }
+
+      const R = P.radius, maxV = P.speed * 1.4;
+      for (let i = 0; i < active; i++) {
+        const pi = pos[i], vi = vel[i];
+
+        if (onWall[i] === 0) {
+          // ── фаза 1: полёт строго по прямой до сферы ──
+          pi.addScaledVector(vi, dt);
+          if (pi.lengthSq() >= R * R) {              // долетели до поверхности
+            pi.setLength(R);
+            _n.copy(pi).multiplyScalar(1 / R);        // внешняя нормаль
+            vi.addScaledVector(_n, -vi.dot(_n));      // убираем радиальную часть — частица «садится»
+            vi.multiplyScalar(0.3);
+            onWall[i] = 1; life[i] = 0;
+          }
+        } else {
+          // ── фаза 2: спуск по поверхности вниз, к основанию ──
+          _n.copy(pi).multiplyScalar(1 / R);
+          _g.copy(DOWN).addScaledVector(_n, -DOWN.dot(_n));  // касательная «вниз» по сфере
+          vi.addScaledVector(_g, P.gravity * dt);
+          vi.multiplyScalar(Math.max(0, 1 - 1.5 * dt));      // трение
+          vi.addScaledVector(_n, -vi.dot(_n));               // держим скорость касательной к сфере
+          if (vi.length() > maxV) vi.setLength(maxV);
+          pi.addScaledVector(vi, dt);
+          pi.setLength(R);                                   // удерживаем на поверхности
+          life[i] += dt;
+          if (_n.dot(DOWN) > 0.96 || life[i] > ttl[i]) launch(i);  // достигла основания → новый запуск
+        }
+
+        // появление в центре + угасание у основания
+        scl[i] = Math.min(1, scl[i] + dt * 5);
+        const fade = onWall[i] === 1 ? THREE.MathUtils.clamp((0.96 - _n.dot(DOWN)) / 0.3, 0, 1) : 1;
+        const s = Math.max(0, Math.min(scl[i], fade));
+
+        // масштаб = появление/угасание × размер; ориентация точкам не нужна
+        _scl.setScalar(s * P.size);
+        _m.compose(pi, _q, _scl);
+        mesh.setMatrixAt(i, _m);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+
+      core.scale.setScalar(1 + Math.sin(performance.now() * 0.006) * 0.25);
+      statEl.textContent = `частиц: ${active} / ${P.count}`;
+    }
+
+    // ─────────────────────────── цикл рендера ───────────────────────────
+    const clock = new THREE.Clock();
+    function loop() {
+      requestAnimationFrame(loop);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      controls.autoRotate = P.autorotate;
+      update(dt);
+      controls.update();
+      composer.render();
+    }
+
+    // ─────────────────────────── UI ───────────────────────────
+    const statEl = document.getElementById('stat');
+    const bind = (id, key, fn) => {
+      const el = document.getElementById(id), v = document.getElementById(id + 'V');
+      if (!el) return;
+      el.addEventListener('input', () => {
+        P[key] = parseFloat(el.value);
+        if (v) v.textContent = el.value;
+        if (fn) fn();
+      });
+    };
+    bind('count', 'count', reset);
+    bind('radius', 'radius', () => wall.scale.setScalar(P.radius));
+    bind('cone', 'cone');
+    bind('speed', 'speed');
+    bind('gravity', 'gravity');
+    bind('size', 'size');
+    document.getElementById('autorotate').addEventListener('change', e => P.autorotate = e.target.checked);
+    document.getElementById('replay').addEventListener('click', reset);
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+      composer.setSize(innerWidth, innerHeight);
+    });
+
+    reset();
+    loop();
+  </script>
+</body>
+</html>
